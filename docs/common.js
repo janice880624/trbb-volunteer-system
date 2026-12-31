@@ -54,11 +54,14 @@ const button = (label, act, id = '', cls = '', extra = '') =>
 // 頁面各自提供 views（畫面）、forms（表單送出）、actions（按鈕）
 let views, forms, actions, navHtml;
 let drawing = 0;
+const seen = new Map(); // 看過的頁面先顯示上次內容，背景再更新（有表單的頁面除外，避免蓋掉正在輸入的字）
 
 async function render() {
   const turn = ++drawing;
   const [name, id] = location.hash.slice(2).split('/');
   document.body.classList.add('busy');
+  const key = `${session?.token}|${location.hash}`;
+  if (seen.has(key) && !flashes.length) document.querySelector('main').innerHTML = seen.get(key);
   let title = '', body = '';
   try {
     [title, body] = await (views[name] || views[''])(id);
@@ -72,6 +75,7 @@ async function render() {
   document.querySelector('header .in').innerHTML = `<b>${brand}</b>` + (session ? navHtml() + button('登出', 'logout') : '');
   document.querySelector('main').innerHTML = flashes.map(([k, t]) => `<div class="msg ${k}">${esc(t)}</div>`).join('')
     + `<h1>${esc(title)}</h1>${body}`;
+  if (session && !body.includes('<form')) seen.set(key, `<h1>${esc(title)}</h1>${body}`);
   flashes = [];
   document.body.classList.remove('busy');
 }

@@ -40,7 +40,7 @@ views = {
       + '<h2>新增任務</h2>' + taskForm(owners, me)];
   }),
   task: guard(async (id) => {
-    const [{ task: t, people }, { owners, me }] = [await api('taskDetail', { id }), await api('tasks')];
+    const [{ task: t, people }, { owners, me }] = await Promise.all([api('taskDetail', { id }), api('tasks')]);
     const rows = people.map((p) => {
       let buttons = '';
       if (p.status !== 'cancelled') {

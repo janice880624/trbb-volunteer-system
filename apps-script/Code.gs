@@ -67,6 +67,13 @@ function write(name, rowNumber, obj) {
   range.setValues([TABLES[name].map(function (col) { return safe(obj[col]); })]);
 }
 function insert(name, obj) {
+  // 操作紀錄只會一直增加，用列號當編號，不必先讀整張表
+  if (name === 'log') {
+    var next = sheet(name).getLastRow() + 1;
+    obj.id = String(next - 1);
+    write(name, next, obj);
+    return obj;
+  }
   var rows = load(name);
   if (TABLES[name][0] === 'id') {
     obj.id = String(rows.reduce(function (m, r) { return Math.max(m, Number(r.id) || 0); }, 0) + 1);
@@ -498,22 +505,27 @@ var API = {
   }
 };
 
+// 這些操作不改試算表，可以同時處理，不用排隊
+var READ_ONLY = ['adminState', 'login', 'adminLogin', 'home', 'mine', 'tasks', 'taskDetail',
+  'volunteers', 'volunteer', 'admins', 'getSettings', 'logs'];
+
 function doPost(e) {
   var lock = LockService.getScriptLock(), out;
   try {
     var p = JSON.parse(e.postData.contents);
     if (!Object.prototype.hasOwnProperty.call(API, p.action)) fail('不支援的操作。');
     // 一次只處理一個請求：檢查名額與寫入必須是同一個動作，才不會超收
-    if (!lock.tryLock(25000)) fail('系統忙碌中，請稍後再試。');
+    var writes = READ_ONLY.indexOf(p.action) < 0;
+    if (writes && !lock.tryLock(25000)) fail('系統忙碌中，請稍後再試。');
     memo = {};
     var data = API[p.action](p);
-    SpreadsheetApp.flush();
+    if (writes) SpreadsheetApp.flush();
     out = { ok: true, data: data };
   } catch (err) {
     if (!err.user) console.error(err.stack || err);
     out = { ok: false, auth: !!err.auth, error: err.user ? err.message : '系統發生錯誤，請稍後再試。' };
   } finally {
-    lock.releaseLock();
+    if (lock.hasLock()) lock.releaseLock();
   }
   return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
 }
