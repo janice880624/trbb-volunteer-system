@@ -1,0 +1,6 @@
+# 志工個資，絕對不要上傳
+data/
+*.csv
+*.csv.tmp
+__pycache__/
+*.pyc
