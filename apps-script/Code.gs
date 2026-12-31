@@ -8,7 +8,8 @@ var TABLES = {
   tasks: ['id', 'title', 'description', 'location', 'start', 'end', 'capacity', 'owner_admin_id', 'status', 'created_at'],
   signups: ['id', 'task_id', 'volunteer_id', 'status', 'claimed_at', 'cancelled_at', 'late_cancel', 'marked_by', 'marked_at'],
   settings: ['key', 'value'],
-  log: ['id', 'time', 'actor', 'action', 'detail']
+  log: ['id', 'time', 'actor', 'action', 'detail'],
+  templates: ['id', 'name', 'location', 'description', 'roles', 'created_at']
 };
 var DEFAULTS = { late_hours: '24', strike_limit: '3', noshow_counts: '0' };
 var SESSION_SECONDS = 21600; // 6 小時（CacheService 上限）
@@ -36,8 +37,13 @@ function setup() {
 
 // ───── 資料表 ─────
 function sheet(name) {
-  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
-  if (!sh) throw new Error('缺少工作表 ' + name + '，請先執行 setup');
+  var book = SpreadsheetApp.getActiveSpreadsheet();
+  var sh = book.getSheetByName(name);
+  if (!sh) {
+    sh = book.insertSheet(name);
+    sh.getRange(1, 1, sh.getMaxRows(), TABLES[name].length).setNumberFormat('@');
+    sh.getRange(1, 1, 1, TABLES[name].length).setValues([TABLES[name]]);
+  }
   return sh;
 }
 function load(name) {
@@ -188,6 +194,26 @@ function createAdmin(p, role) {
   return a;
 }
 
+// 檢查任務的時間格式與先後順序
+function period(p) {
+  var start = text(p.start, 16).replace('T', ' '), end = text(p.end, 16).replace('T', ' ');
+  var format = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/;
+  if (!format.test(start) || !format.test(end) || isNaN(toMs(start)) || isNaN(toMs(end))) fail('時間格式不正確。');
+  if (end <= start) fail('結束時間必須晚於開始時間。');
+  return { start: start, end: end };
+}
+// 範本的組別：每行「組名 預設人數」
+function parseRoles(input) {
+  var roles = String(input || '').split('\n').map(function (line) { return line.trim(); }).filter(String).map(function (line) {
+    var m = line.match(/^(.*?)[\s,，、:：]*(\d{1,3})?$/);
+    var name = text(m[1], 30);
+    if (!name) fail('每一行請寫「組名 人數」，例如：補給站 6');
+    return { name: name, count: Number(m[2] || 0) };
+  });
+  if (!roles.length || roles.length > 20) fail('組別請填 1 到 20 個。');
+  return roles;
+}
+
 // ───── API ─────
 var API = {
   // 志工
@@ -281,10 +307,7 @@ var API = {
   saveTask: function (p) {
     var a = need(p, 'admin');
     var t = p.id ? managedTask(a, p.id) : null;
-    var start = text(p.start, 16).replace('T', ' '), end = text(p.end, 16).replace('T', ' ');
-    var format = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/;
-    if (!format.test(start) || !format.test(end) || isNaN(toMs(start)) || isNaN(toMs(end))) fail('時間格式不正確。');
-    if (end <= start) fail('結束時間必須晚於開始時間。');
+    var time = period(p), start = time.start, end = time.end;
     var cap = text(p.capacity, 4);
     if (!/^\d{1,3}$/.test(cap) || Number(cap) < 1) fail('人數必須是 1 到 999。');
     if (!text(p.title)) fail('請填寫任務名稱。');
@@ -305,6 +328,56 @@ var API = {
       log(a.name, '新增任務', data.title);
     }
     return {};
+  },
+  templates: function (p) {
+    var a = need(p, 'admin');
+    var owners = a.role !== 'super' ? [] : load('admins').filter(function (x) { return x.active === '1'; })
+      .map(function (x) { return { id: x.id, name: x.name }; });
+    return { me: a.id, owners: owners, list: load('templates').map(function (t) {
+      return { id: t.id, name: t.name, location: t.location, description: t.description, roles: JSON.parse(t.roles) };
+    }) };
+  },
+  saveTemplate: function (p) {
+    var a = need(p, 'admin', true), name = text(p.name, 40);
+    if (!name) fail('請填寫範本名稱。');
+    var data = { name: name, location: text(p.location), description: text(p.description, 500),
+      roles: JSON.stringify(parseRoles(p.roles)) };
+    var row = p.id ? byId('templates', p.id) : null;
+    if (p.id && !row) fail('找不到這個範本。');
+    if (row) update('templates', row, data);
+    else { data.created_at = now(); insert('templates', data); }
+    log(a.name, '儲存範本', name);
+    return {};
+  },
+  deleteTemplate: function (p) {
+    var a = need(p, 'admin', true), row = byId('templates', p.id);
+    if (!row) fail('找不到這個範本。');
+    sheet('templates').deleteRow(row._row);
+    delete memo.templates;
+    log(a.name, '刪除範本', row.name);
+    return {};
+  },
+  publish: function (p) {
+    var a = need(p, 'admin'), tpl = byId('templates', p.id);
+    if (!tpl) fail('找不到這個範本。');
+    var event = text(p.title, 30), time = period(p);
+    if (!event) fail('請填寫活動名稱。');
+    if (toMs(time.start) <= Date.now()) fail('開始時間必須是未來的時間。');
+    var owner = a.role === 'super' && byId('admins', p.owner) ? String(p.owner) : a.id;
+    // 全部檢查完才寫入，避免只發佈一半
+    var wanted = JSON.parse(tpl.roles).map(function (role, i) {
+      var n = text(p['count' + i], 4) || '0';
+      if (!/^\d{1,3}$/.test(n)) fail('人數請填 0 到 999。');
+      return { name: role.name, count: Number(n) };
+    }).filter(function (role) { return role.count > 0; });
+    if (!wanted.length) fail('至少要有一個組別的人數大於 0。');
+    wanted.forEach(function (role) {
+      insert('tasks', { title: event + '｜' + role.name, location: text(p.location), description: text(p.description, 500),
+        start: time.start, end: time.end, capacity: String(role.count), owner_admin_id: owner,
+        status: 'open', created_at: now() });
+    });
+    log(a.name, '用範本發佈任務', event + '（' + wanted.length + ' 組）');
+    return { count: wanted.length };
   },
   taskDetail: function (p) {
     var a = need(p, 'admin'), t = managedTask(a, p.id);

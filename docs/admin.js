@@ -1,5 +1,5 @@
 const isSuper = () => session?.role === 'super';
-navHtml = () => '<a href="#/">任務</a><a href="#/volunteers">志工</a><a href="#/log">操作紀錄</a>'
+navHtml = () => '<a href="#/">任務</a><a href="#/publish">範本發佈</a><a href="#/volunteers">志工</a><a href="#/log">操作紀錄</a>'
   + (isSuper() ? '<a href="#/admins">管理員</a><a href="#/settings">設定</a>' : '')
   + '<a href="#/password">改密碼</a>';
 
@@ -59,6 +59,35 @@ views = {
     }
     return [t.title, body];
   }),
+  publish: guard(async (id) => {
+    const { list, owners, me } = await api('templates');
+    const t = list.find((x) => x.id === id);
+    if (!t) {
+      const cards = list.map((x) => `<div class="card"><div class="row"><div><b>${esc(x.name)}</b><div class="mute">${x.roles.map((r) => esc(r.name)).join('、')}</div></div><div><a class="btn" href="#/publish/${esc(x.id)}">填人數發佈</a>${isSuper() ? ` <a class="btn alt" href="#/template/${esc(x.id)}">編輯</a>` : ''}</div></div></div>`).join('');
+      const empty = `<div class="card mute">還沒有範本${isSuper() ? '' : '，請總管理員先建立'}</div>`;
+      return ['範本發佈', (cards || empty) + (isSuper() ? '<p><a class="btn alt" href="#/template">新增範本</a></p>' : '')];
+    }
+    const select = owners.length ? `<label>負責管理員<select name="owner">${owners.map((o) => `<option value="${esc(o.id)}"${o.id === me ? ' selected' : ''}>${esc(o.name)}</option>`).join('')}</select></label>` : '';
+    return [`發佈：${t.name}`, `<div class="card"><form data-form="publish" data-id="${esc(t.id)}">`
+      + field('活動名稱', 'title', 'text', '', 'required maxlength="30"')
+      + field('地點', 'location', 'text', t.location)
+      + field('開始時間', 'start', 'datetime-local') + field('結束時間', 'end', 'datetime-local')
+      + `<label>說明<textarea name="description" rows="3" maxlength="500">${esc(t.description)}</textarea></label>` + select
+      + '<h2>各組需要人數</h2><p class="mute">填 0 代表這次不需要這一組。</p>'
+      + t.roles.map((r, i) => field(esc(r.name), `count${i}`, 'number', r.count, 'required min="0" max="999" inputmode="numeric"')).join('')
+      + '<button>發佈任務</button></form></div>'];
+  }),
+  template: guard(async (id) => {
+    const t = (await api('templates')).list.find((x) => x.id === id);
+    const v = t || { name: '活動志工', location: '', description: '', roles: [['報到組', 4], ['補給站', 6], ['交通指引', 4], ['物資組', 3], ['攝影', 1]].map(([name, count]) => ({ name, count })) };
+    return [t ? '編輯範本' : '新增範本', `<div class="card"><form data-form="template" data-id="${esc(t ? t.id : '')}">`
+      + field('範本名稱', 'name', 'text', v.name, 'required maxlength="40"')
+      + field('預設地點（可不填）', 'location', 'text', v.location, '')
+      + `<label>預設說明<textarea name="description" rows="2" maxlength="500">${esc(v.description)}</textarea></label>`
+      + `<label>組別與預設人數（一行一組）<textarea name="roles" rows="7" required>${esc(v.roles.map((r) => `${r.name} ${r.count}`).join('\n'))}</textarea></label>`
+      + '<button>儲存範本</button></form></div>'
+      + (t ? button('刪除範本', 'deleteTemplate', t.id, 'danger', 'data-ask="確定刪除這個範本？已發佈的任務不受影響。"') : '')];
+  }),
   volunteers: guard(async () => {
     const { list } = await api('volunteers');
     list.sort((a, b) => b.blacklisted - a.blacklisted);
@@ -107,6 +136,8 @@ forms = {
   login: async (d) => { setSession(await api('adminLogin', d)); return '#/'; },
   setup: async (d) => { setSession(await api('setup', d)); return '#/'; },
   task: async (d, el) => { await api('saveTask', { ...d, id: el.dataset.id }); flash('任務已儲存。'); },
+  publish: async (d, el) => { const { count } = await api('publish', { ...d, id: el.dataset.id }); flash(`已發佈 ${count} 個任務。`); return '#/'; },
+  template: async (d, el) => { await api('saveTemplate', { ...d, id: el.dataset.id }); flash('範本已儲存。'); return '#/publish'; },
   blacklist: async (d, el) => { await api('blacklist', { ...d, id: el.dataset.id, to: el.dataset.to }); },
   addAdmin: async (d) => { await api('addAdmin', d); flash('管理員已新增。'); },
   settings: async (d) => { await api('saveSettings', d); flash('設定已儲存。'); },
@@ -116,6 +147,7 @@ forms = {
 actions = {
   mark: async (id, el) => { await api('mark', { id, result: el.dataset.result }); },
   cancelTask: async (id) => { await api('cancelTask', { id }); flash('任務已取消。'); return '#/'; },
+  deleteTemplate: async (id) => { await api('deleteTemplate', { id }); flash('範本已刪除。'); return '#/publish'; },
   reset: async (id) => { const { temp } = await api('resetPassword', { id }); flash(`臨時密碼：${temp}（只顯示這一次，請轉交本人）`); },
   toggle: async (id) => { await api('toggleAdmin', { id }); },
 };
